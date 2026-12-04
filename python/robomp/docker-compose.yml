@@ -124,7 +124,7 @@ services:
     image: robomp:dev
     container_name: gh-proxy
     restart: unless-stopped
-    command: ["python", "-m", "robomp.proxy", "serve"]
+    command: ["/opt/robomp/bin/python", "-m", "robomp.proxy", "serve"]
     environment:
       # PAT: lives ONLY here. The orchestrator's compose block refuses to
       # let this var into its container.

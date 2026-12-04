@@ -1,26 +1,15 @@
 #!/usr/bin/env bash
-# roboomp container entrypoint. No per-boot pip installs — everything is baked
-# into the image; we only sanity-check the runtime mount and create state dirs.
+# Dependencies are baked into the image. This script checks the runtime mount
+# and creates state directories.
 #
-# Used by both the orchestrator (CMD: `python -m robomp serve`) and the
-# sibling gh-proxy (compose command: `python -m robomp.proxy serve`). The
-# proxy role does NOT need a $PI_ROOT pi checkout — it never runs omp.
+# The orchestrator and gh-proxy run with the locked interpreter.
+# The proxy does not need the PI_ROOT mount because it never runs omp.
 set -euo pipefail
 
 # Shared git metadata under /data/workspaces/_pool is intentionally group
 # writable by the `omp` group so interrupted work can resume on a different
 # slot user. Keep new files and directories compatible with that model.
 umask 0002
-
-# Detect the proxy role by inspecting the command. Compose passes `command:`
-# as $@ here (after tini --), so $1=python, $2=-m, $3=robomp.proxy is the
-# canonical shape; we also accept a single concatenated arg for safety.
-is_proxy_role=0
-if [ "${1:-}" = "python" ] && [ "${2:-}" = "-m" ] && [[ "${3:-}" == robomp.proxy* ]]; then
-    is_proxy_role=1
-elif [[ "${1:-}" == *"robomp.proxy"* ]]; then
-    is_proxy_role=1
-fi
 
 /usr/sbin/groupadd -f -g 2000 omp
 max_slots="${ROBOMP_MAX_CONCURRENCY:-8}"
@@ -33,7 +22,7 @@ for i in $(seq 1 "$max_slots"); do
     /usr/sbin/usermod -g "$slot_group" -a -G omp "$user"
 done
 
-if [ "$is_proxy_role" -eq 1 ]; then
+if [[ "${1:-}" == /opt/robomp/bin/python && "${2:-}" == -m && "${3:-}" == robomp.proxy ]]; then
     exec "$@"
 fi
 

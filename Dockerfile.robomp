@@ -4,9 +4,8 @@
 #
 # Extends `pi-base` (from /Dockerfile, default target oh-my-pi/pi:dev) and adds
 # the robomp Python package + a Vite-built SolidJS dashboard bundle. The pi
-# toolchain (python + bun + rustup launcher + omp-natives + omp_rpc wheel +
-# /usr/local/bin/omp shim) all comes from PI_BASE; this file only layers what's
-# robomp-specific.
+# toolchain (Python + Bun + rustup launcher + omp-natives + /usr/local/bin/omp
+# shim) comes from PI_BASE. Robomp and its dependencies use their own environment.
 #
 # Build (from pi root):
 #     bun run pi:image                              # build oh-my-pi/pi:dev first
@@ -36,7 +35,25 @@ COPY --exclude=node_modules --exclude=dist python/robomp/web/ ./python/robomp/we
 RUN bun --cwd=python/robomp/web run build
 
 ############################
-# 2) runtime — pi-base + robomp src + web bundle + pip install
+# 2) python-builder — locked robomp environment with the dashboard bundle.
+############################
+FROM ${PI_BASE} AS python-builder
+COPY --from=ghcr.io/astral-sh/uv:0.11.12 /uv /usr/local/bin/uv
+
+WORKDIR /build/python/robomp
+COPY sdk/python/omp-rpc/pyproject.toml sdk/python/omp-rpc/LICENSE \
+     sdk/python/omp-rpc/README.md /build/sdk/python/omp-rpc/
+COPY sdk/python/omp-rpc/src/ /build/sdk/python/omp-rpc/src/
+COPY python/robomp/pyproject.toml python/robomp/uv.lock \
+     python/robomp/LICENSE python/robomp/README.md ./
+COPY python/robomp/src/ ./src/
+# Include the dashboard as package data in the non-editable install.
+COPY --from=web-builder /work/python/robomp/web/dist/ ./src/static/
+RUN UV_PROJECT_ENVIRONMENT=/opt/robomp \
+    uv sync --frozen --no-dev --no-editable --no-cache --python /usr/local/bin/python3.12
+
+############################
+# 3) runtime — pi-base + robomp environment.
 ############################
 FROM ${PI_BASE} AS runtime
 
@@ -49,18 +66,7 @@ WORKDIR /app
 # addon's payload remains available from the base image under /usr/share/doc/omp.
 COPY LICENSE python/robomp/THIRD-PARTY-NOTICES.txt /usr/share/doc/robomp/
 
-# robomp itself. Drop the Vite-built dashboard into the package tree before
-# `pip install` so it lands in the installed wheel (`static/**/*` is declared
-# as package-data in pyproject.toml).
-COPY python/robomp/pyproject.toml ./
-COPY python/robomp/src/ ./src/
-COPY --from=web-builder /work/python/robomp/web/dist/ ./src/static/
-
-RUN pip install --no-cache-dir \
-        "fastapi>=0.112" "uvicorn[standard]>=0.30" "httpx>=0.27" \
-        "pydantic>=2.6" "pydantic-settings>=2.2" "python-dotenv>=1.0" \
-        "click>=8.1" \
-    && pip install --no-cache-dir --no-deps .
+COPY --from=python-builder /opt/robomp /opt/robomp
 
 # Host agent config is mounted read-only under /srv/agent-home-stage with
 # host-controlled permissions. The entrypoint copies it into root-owned
@@ -79,4 +85,4 @@ EXPOSE 8080
 EXPOSE 8081
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/robomp-entrypoint"]
-CMD ["python", "-m", "robomp", "serve"]
+CMD ["/opt/robomp/bin/python", "-m", "robomp", "serve"]

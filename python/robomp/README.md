@@ -92,6 +92,20 @@ Build invalidation is bounded: editing roboomp Python touches only the
 runtime layer; editing pi source rebuilds `oh-my-pi/pi:dev`, which
 roboomp's `Dockerfile.robomp` extends via `FROM ${PI_BASE}`.
 
+### Host development
+
+Install [uv](https://docs.astral.sh/uv/), then run these commands from the
+monorepo root:
+
+```bash
+bun run robomp:install
+bun run test:py
+```
+
+The first command syncs robomp's locked environment with the `dev` extra and
+installs `omp-rpc` from this checkout. `bun run robomp:serve` starts the host
+service using that environment.
+
 ### Native artifact cache
 
 The shared native cache is stored in `/data/natives-cache`, inaccessible to slot
@@ -153,14 +167,14 @@ GitHub: inspect the dashboard Releases table, `GET /releases?limit=N`, or
 
 ## CLI
 
-The container entrypoint is `python -m robomp serve`. Other commands run
-inside the running container:
+The container runs `/opt/robomp/bin/python -m robomp serve`. Use the
+installed CLI by its full path inside the running container:
 
 ```bash
-docker compose exec robomp robomp triage  owner/repo#123   # synthesize an issues.opened and wait
-docker compose exec robomp robomp replay  <delivery_id>    # re-enqueue a stored event and wait
-docker compose exec robomp robomp status                   # dump issue + release tables
-docker compose exec robomp robomp cleanup owner/repo#123   # force workspace removal, state=abandoned
+docker compose exec robomp /opt/robomp/bin/robomp triage owner/repo#123    # synthesize an issues.opened and wait
+docker compose exec robomp /opt/robomp/bin/robomp replay <delivery_id>    # re-enqueue a stored event and wait
+docker compose exec robomp /opt/robomp/bin/robomp status                  # dump issue + release tables
+docker compose exec robomp /opt/robomp/bin/robomp cleanup owner/repo#123   # force workspace removal, state=abandoned
 ```
 
 `bun run robomp:…` shortcuts in the root `package.json` cover the common
@@ -169,9 +183,11 @@ lifecycle commands (`robomp:dev`, `robomp:build`, `robomp:up`, `robomp:down`,
 
 ## Tests
 
+From `python/robomp/`:
+
 ```bash
-pytest -x tests/                              # unit suite, no network
-ROBOMP_INTEGRATION=1 pytest -x tests/test_worker_smoke.py
+uv run --frozen --extra dev pytest -x tests/   # unit suite, no network
+ROBOMP_INTEGRATION=1 uv run --frozen --extra dev pytest -x tests/test_worker_smoke.py
 ```
 
 The integration test spawns a real `omp --mode rpc` against an

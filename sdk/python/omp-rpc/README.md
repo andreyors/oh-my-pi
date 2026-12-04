@@ -47,6 +47,9 @@ paging, todo seeding, extension UI replies, and host tool/URI dispatch.
 
 ## Basic Usage
 
+Inside the `oh-my-pi/pi:dev` image, use `/opt/omp-rpc/bin/python` for
+scripts that import `omp_rpc`; the image's default Python is unchanged.
+
 ```python
 from omp_rpc import RpcClient
 

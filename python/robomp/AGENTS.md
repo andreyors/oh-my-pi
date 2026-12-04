@@ -23,14 +23,14 @@ Webhook → durable queue → async dispatcher → per-issue git worktree → om
 - `src/prompts/` — Mustache-style `{{var}}` templates loaded by `persona.py` via `@cache` and `importlib.resources`. Shipped as package data (`pyproject.toml` `package-data`).
 - `tests/` — pytest suite. `test_worker_smoke.py` is gated on `ROBOMP_INTEGRATION=1`.
 - `data/` — runtime state (sqlite + WAL, `workspaces/`, `logs/`). Never committed.
-- `/Dockerfile` (pi root) — produces `oh-my-pi/pi:dev` (pi runtime image: python + bun + rustup + omp-natives + omp_rpc + `/usr/local/bin/omp` shim + the full pi source under `/pi`). Stages: `natives-builder` → `wheel-builder` → `pi-base` → `pi-runtime` (default). Built via `bun run pi:image`. Robomp's image extends `pi-base` via `FROM ${PI_BASE}` in `/Dockerfile.robomp`.
+- `/Dockerfile` (pi root) — produces `oh-my-pi/pi:dev` (Python with omp_rpc + Bun + rustup + omp-natives + the `omp` shim and full source under `/pi`). Built via `bun run pi:image`. Robomp's image extends it via `FROM ${PI_BASE}` in `/Dockerfile.robomp`.
 
 ## Development Commands
 
-Task runner is `bun` against the **monorepo root** `package.json`. roboomp itself no longer ships a `package.json`; every recipe lives at the root under the `robomp:*` namespace. Local venv (no docker): `bun run robomp:install` runs `pip install -e sdk/python/omp-rpc -e 'python/robomp[dev]'` (the local `omp-rpc` is not on the package index). From there:
+Run Bun recipes from the **monorepo root**. For host development, `bun run robomp:install` uses `uv sync` with the `dev` extra and installs the sibling `sdk/python/omp-rpc` package from this checkout.
 
 ```
-bun run test:py                   # pytest -x sdk/python/omp-rpc/tests python/robomp/tests
+bun run test:py                   # unit tests for both omp-rpc and robomp
 bun run robomp:test:integration   # ROBOMP_INTEGRATION=1, requires omp on PATH
 bun run robomp:serve              # python -m robomp serve on the host
 ```
@@ -58,15 +58,15 @@ bun --cwd=python/robomp/web run check:types   # tsc --noEmit
 In-container CLI (`robomp` console script → `robomp.cli:main`): no root aliases — invoke directly:
 
 ```
-docker compose --project-directory python/robomp exec robomp robomp triage owner/repo#N
-docker compose --project-directory python/robomp exec robomp robomp replay <delivery_id>
-docker compose --project-directory python/robomp exec robomp robomp status
-docker compose --project-directory python/robomp exec robomp robomp cleanup owner/repo#N
+docker compose --project-directory python/robomp exec robomp /opt/robomp/bin/robomp triage owner/repo#N
+docker compose --project-directory python/robomp exec robomp /opt/robomp/bin/robomp replay <delivery_id>
+docker compose --project-directory python/robomp exec robomp /opt/robomp/bin/robomp status
+docker compose --project-directory python/robomp exec robomp /opt/robomp/bin/robomp cleanup owner/repo#N
 ```
 
 HTTP / sqlite / webhook inspection is unaliased — use `curl http://localhost:${ROBOMP_BIND_PORT:-8080}/{healthz,readyz,events,issues}` and `docker compose --project-directory python/robomp exec robomp sqlite3 /data/robomp.sqlite` directly.
 
-Lint + format: TypeScript via Biome (config in `biome.json`), Python via Ruff (config in `pyproject.toml`). Root recipes cover both languages — `bun run lint` / `bun run fix` apply to the whole monorepo including roboomp. `bun run lint:py` / `bun run fix:py` scope to Python only.
+Python lint and format use Ruff through `bun run lint:py` and `bun run fix:py`.
 
 ## Code Conventions & Common Patterns
 
@@ -97,7 +97,7 @@ Lint + format: TypeScript via Biome (config in `biome.json`), Python via Ruff (c
 - `src/cli.py` — Click CLI (`serve`, `triage`, `replay`, `status`, `cleanup`).
 - `src/dashboard.py` — single-page HTML dashboard served from `/`.
 - `pyproject.toml` — packaging + pytest config (`asyncio_mode = "auto"`, `testpaths = ["tests"]`).
-- `/Dockerfile.robomp` (pi root) — robomp's image. `FROM ${PI_BASE}` (default `oh-my-pi/pi:dev`), adds the SolidJS dashboard bundle, the robomp Python package, and the `robomp-entrypoint` shim. Tini entrypoint, exposes `8080`, `VOLUME /data`. The toolchain (python + bun + rustup + omp-natives + omp_rpc + `omp` shim) comes from `pi-base` — no duplication in this file.
+- `/Dockerfile.robomp` (pi root) — extends `PI_BASE` (default `oh-my-pi/pi:dev`) with the locked robomp environment, SolidJS dashboard bundle, and `robomp-entrypoint` shim. Tini entrypoint, exposes `8080`, `VOLUME /data`.
 - `docker-compose.yml` — `build.args.PI_BASE`, mounts `$PI_ROOT:/work/pi:ro`, `./data:/data`, `~/.omp/agent/models.container.yml:ro` (mapped to `models.yml` inside the container — kept separate from the host's `~/.omp/agent/models.yml` so the host omp doesn't pick up gateway routing intended only for the container), `extra_hosts: llm-gateway.internal:host-gateway`.
 - `entrypoint.sh` — validates `PI_ROOT`, creates `/data/{workspaces,logs}` + build caches.
 - `.env.example` — authoritative list of required runtime env vars.
@@ -106,7 +106,7 @@ Lint + format: TypeScript via Biome (config in `biome.json`), Python via Ruff (c
 ## Runtime/Tooling Preferences
 
 - **Python**: 3.11+ source target, 3.12 in container. Setuptools src layout (`pyproject.toml` `[tool.setuptools] package-dir = { "" = "src" }`).
-- **Package manager**: `pip` only. No poetry / uv / pdm files; don't introduce one.
+- **Package manager**: `uv`. Keep `uv.lock` current when changing Python dependencies. Use the `dev` extra for tests and linting.
 - **Task runner**: `bun` (root `package.json` `scripts`). Always reach for an existing `bun run` recipe before invoking `docker compose` or `pytest` directly.
 - **Container runtime**: Docker Compose v2. The image embeds Bun 1.4.4 + a rustup launcher and exposes `omp` via a `/usr/local/bin/omp` shim; `ROBOMP_OMP_COMMAND=omp` should not need changing.
 - **Required env** (set in `.env`, see `.env.example`): `GITHUB_WEBHOOK_SECRET`, `ROBOMP_BOT_LOGIN`, `ROBOMP_GIT_AUTHOR_NAME`, `ROBOMP_GIT_AUTHOR_EMAIL`, `ROBOMP_REPO_ALLOWLIST`, plus model knobs (`ROBOMP_MODEL`, `ROBOMP_THINKING`, optional `ROBOMP_PROVIDER`) and rate-limit / concurrency / timeout overrides. Set `ROBOMP_BOT_LOGIN` to the lowercase mention handle (`roboomp` in production, no leading `@` or `[bot]`; config normalizes common variants). `ROBOMP_MAINTAINER_LOGINS` is optional comma-separated bare logins (`@`/`[bot]` optional, case-insensitive) for non-owner implementation authorizers. **GitHub auth is mode-exclusive**: either set `ROBOMP_GH_PROXY_URL` + `ROBOMP_GH_PROXY_HMAC_KEY` (gh-proxy mode; PAT lives only in the sidecar container — the bundled compose default), or set `GITHUB_TOKEN` directly (single-process PAT mode). `Settings._validate_proxy_or_pat` rejects a `.env` that sets both.

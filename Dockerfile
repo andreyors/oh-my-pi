@@ -4,7 +4,7 @@
 #
 # Stages:
 #   natives-builder — Rust + Bun → pi_natives.linux-<arch>.node
-#   wheel-builder   — omp_rpc Python wheel
+#   sdk-builder     — locked omp_rpc Python environment
 #   pi-base         — python + bun + rustup launcher + natives + omp_rpc
 #                     + /usr/local/bin/omp shim
 #   pi-runtime      — pi-base + pi source + bun install      (DEFAULT, runnable)
@@ -110,19 +110,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
        packages/natives/native/embedded-addon.js /out/natives-seed/
 
 ############################
-# 2) wheel-builder — omp-rpc wheel
+# 2) sdk-builder — locked omp-rpc environment
 ############################
-FROM python:3.12-slim-bookworm AS wheel-builder
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN pip install --upgrade pip build
-
-WORKDIR /src
-COPY sdk/python/omp-rpc /src
-RUN python -m build --wheel --outdir /out
+FROM python:3.12-slim-bookworm AS sdk-builder
+COPY --from=ghcr.io/astral-sh/uv:0.11.12 /uv /usr/local/bin/uv
+WORKDIR /build/omp-rpc
+COPY sdk/python/omp-rpc/pyproject.toml sdk/python/omp-rpc/uv.lock \
+     sdk/python/omp-rpc/LICENSE sdk/python/omp-rpc/README.md ./
+COPY sdk/python/omp-rpc/src/ ./src/
+RUN UV_PROJECT_ENVIRONMENT=/opt/omp-rpc \
+    uv sync --frozen --no-dev --no-editable --no-cache --python /usr/local/bin/python3.12
 
 ############################
 # 3) pi-base — python + bun + rustup + natives + omp_rpc + omp shim
@@ -177,9 +174,8 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
 COPY --from=natives-builder /out/pi_natives.linux-*.node /opt/bun/bin/
 COPY --from=natives-builder /out/natives-seed/ /opt/pi-natives-seed/
 
-# omp-rpc Python wheel.
-COPY --from=wheel-builder /out/*.whl /tmp/wheels/
-RUN pip install /tmp/wheels/omp_rpc-*.whl && rm -rf /tmp/wheels
+# Use /opt/omp-rpc/bin/python explicitly; agent subprocesses keep system Python.
+COPY --from=sdk-builder /opt/omp-rpc /opt/omp-rpc
 
 # Legal payload for the OMP license and the native addon installed above.
 COPY LICENSE packages/natives/THIRD-PARTY-NOTICES.txt /usr/share/doc/omp/
